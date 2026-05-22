@@ -1,5 +1,7 @@
 # 微信公众号草稿箱发布脚本
 
+![recording](./Resources/record.gif)
+
 这个仓库提供了一个 Python 脚本，用于把 Markdown 文章转换成适合微信公众号的 HTML，并上传到公众号草稿箱。
 
 ## 功能说明
