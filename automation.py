@@ -209,16 +209,66 @@ def convert_md_to_html(md_content):
     """
     将 Markdown 文本转换为 HTML，并注入基本的微信安全行内样式
     """
-    # 自定义一些基础的微信行内样式，避免白屏或字号错乱
-    extensions = ['extra', 'codehilite', 'tables']
+    # 仅保留不依赖外部 CSS 的扩展，避免公众号丢失代码高亮 class 后破坏排版。
+    extensions = ['extra', 'tables']
     html_body = markdown.markdown(md_content, extensions=extensions)
-    
-    # 微信对段落和标题的排版有要求，这里做简单的行内样式注入
-    # 实际应用中，可以通过 BeautifulSoup 库进行更精细的样式替换
-    html_body = html_body.replace("<p>", '<p style="font-size: 16px; color: #333333; line-height: 1.75; margin-bottom: 1.5em;">')
-    html_body = html_body.replace("<h2>", '<h2 style="font-size: 20px; color: #111111; border-bottom: 2px solid #ddd; padding-bottom: 5px; margin-top: 1.5em;">')
-    html_body = html_body.replace("<h3>", '<h3 style="font-size: 18px; color: #222222; margin-top: 1.2em;">')
-    html_body = html_body.replace("<pre>", '<pre style="background-color: #f6f8fa; padding: 10px; border-radius: 5px; overflow-x: auto;">')
+
+    styles = {
+        "h1": "font-size: 24px; color: #111111; font-weight: bold; margin: 1.4em 0 0.8em; line-height: 1.4;",
+        "p": "font-size: 16px; color: #333333; line-height: 1.75; margin-bottom: 1.5em;",
+        "h2": "font-size: 20px; color: #111111; border-bottom: 2px solid #ddd; padding-bottom: 5px; margin-top: 1.5em;",
+        "h3": "font-size: 18px; color: #222222; margin-top: 1.2em;",
+        "ul": "margin: 1em 0 1.5em 1.4em; padding: 0; color: #333333; line-height: 1.75;",
+        "ol": "margin: 1em 0 1.5em 1.4em; padding: 0; color: #333333; line-height: 1.75;",
+        "li": "margin: 0.35em 0;",
+        "blockquote": "margin: 1.5em 0; padding: 0.8em 1em; background-color: #f6f8fa; border-left: 4px solid #d0d7de; color: #57606a;",
+        "pre": "background-color: #f6f8fa; color: #24292f; padding: 12px 16px; border-radius: 6px; overflow-x: auto; white-space: pre; line-height: 1.6; margin: 1.2em 0;",
+        "table": "width: 100%; border-collapse: collapse; margin: 1.5em 0; font-size: 14px; color: #333333;",
+        "th": "border: 1px solid #d0d7de; padding: 8px 10px; background-color: #f6f8fa; font-weight: bold; text-align: left;",
+        "td": "border: 1px solid #d0d7de; padding: 8px 10px; text-align: left;",
+    }
+
+    inline_code_style = "font-family: Consolas, Monaco, 'Courier New', monospace; font-size: 14px; background-color: #f6f8fa; color: #24292f; padding: 0.15em 0.35em; border-radius: 4px;"
+    block_code_style = "font-family: Consolas, Monaco, 'Courier New', monospace; font-size: 14px; background-color: transparent; color: inherit; padding: 0; border-radius: 0;"
+
+    def append_style_to_attrs(attrs, style):
+        if re.search(r"\sstyle=", attrs, re.IGNORECASE):
+            return re.sub(
+                r'style="([^"]*)"',
+                lambda style_match: f' style="{style_match.group(1).rstrip('; ')}; {style}"',
+                attrs,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+
+        return f'{attrs} style="{style}"'
+
+    def inject_inline_style(html, tag_name, style):
+        pattern = re.compile(rf"<{tag_name}(\s+[^>]*)?>", re.IGNORECASE)
+
+        def replace_tag(match):
+            attrs = match.group(1) or ""
+            return f"<{tag_name}{append_style_to_attrs(attrs, style)}>"
+
+        return pattern.sub(replace_tag, html)
+
+    for tag_name, style in styles.items():
+        html_body = inject_inline_style(html_body, tag_name, style)
+
+    html_body = re.sub(
+        r'<pre([^>]*)><code([^>]*)>',
+        lambda match: f'<pre{match.group(1)}><code{append_style_to_attrs(match.group(2), block_code_style)} data-wechat-block-code="1">',
+        html_body,
+        flags=re.IGNORECASE,
+    )
+
+    html_body = re.sub(
+        r'<code(?![^>]*data-wechat-block-code)([^>]*)>',
+        lambda match: f'<code{append_style_to_attrs(match.group(1), inline_code_style)}>',
+        html_body,
+        flags=re.IGNORECASE,
+    )
+    html_body = html_body.replace(' data-wechat-block-code="1"', '')
     
     return html_body
 
