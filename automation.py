@@ -4,13 +4,38 @@ import json
 import requests
 import markdown
 
+try:
+    import winreg
+except ImportError:
+    winreg = None
+
+def get_config_env(name, default=""):
+    value = os.getenv(name, "").strip()
+    if value:
+        return value
+
+    if winreg is not None:
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, r"Environment") as env_key:
+                    registry_value, _ = winreg.QueryValueEx(env_key, name)
+                    registry_value = str(registry_value).strip()
+                    if registry_value:
+                        return registry_value
+            except FileNotFoundError:
+                continue
+            except OSError:
+                continue
+
+    return default
+
 # ================= 配置区域 =================
-APP_ID = os.getenv("WECHAT_APP_ID", "")
-APP_SECRET = os.getenv("WECHAT_APP_SECRET", "")
+APP_ID = get_config_env("WECHAT_APP_ID", "")
+APP_SECRET = get_config_env("WECHAT_APP_SECRET", "")
 
 # 默认路径
-DEFAULT_MD_SEARCH_DIR = os.getenv("WECHAT_MD_SEARCH_DIR", ".")
-DEFAULT_PUBLIC_POSTS_DIR = os.getenv("WECHAT_PUBLIC_POSTS_DIR", ".")
+DEFAULT_MD_SEARCH_DIR = get_config_env("WECHAT_MD_SEARCH_DIR", ".")
+DEFAULT_IMAGE_SEARCH_DIR = get_config_env("WECHAT_IMAGE_SEARCH_DIR", ".")
 
 # 微信 API URL
 UPLOAD_IMG_URL = "https://api.weixin.qq.com/cgi-bin/media/uploadimg"
@@ -19,7 +44,7 @@ ADD_DRAFT_URL = "https://api.weixin.qq.com/cgi-bin/draft/add"
 # ============================================
 
 def get_required_env(name):
-    value = os.getenv(name, "").strip()
+    value = get_config_env(name, "").strip()
     if value:
         return value
 
@@ -37,16 +62,79 @@ def resolve_markdown_path(md_file_path):
 
     return os.path.join(DEFAULT_MD_SEARCH_DIR, md_file_path)
 
-def resolve_image_path(img_path, base_dir="."):
-    """Resolve markdown image paths against the Hugo public posts directory."""
-    if img_path.startswith("/posts"):
-        replaced_path = img_path.replace("/posts", DEFAULT_PUBLIC_POSTS_DIR, 1)
-        return os.path.normpath(replaced_path)
+def list_markdown_files(search_dir):
+    """Return markdown files under the configured search directory."""
+    if not os.path.isdir(search_dir):
+        raise FileNotFoundError(f"Markdown 搜索目录不存在: {search_dir}")
 
+    md_files = []
+    for root, _, files in os.walk(search_dir):
+        for file_name in files:
+            if file_name.lower().endswith(".md"):
+                full_path = os.path.join(root, file_name)
+                md_files.append(os.path.relpath(full_path, search_dir))
+
+    md_files.sort()
+    return md_files
+
+def prompt_markdown_path(default_md_path=""):
+    """Let the user choose a markdown file from the configured search directory."""
+    md_files = list_markdown_files(DEFAULT_MD_SEARCH_DIR)
+    if not md_files:
+        raise FileNotFoundError(f"在目录 {DEFAULT_MD_SEARCH_DIR} 下没有找到 Markdown 文件")
+
+    print(f"可选 Markdown 文件目录: {os.path.abspath(DEFAULT_MD_SEARCH_DIR)}")
+    for index, relative_path in enumerate(md_files, start=1):
+        marker = " (默认)" if relative_path == default_md_path else ""
+        print(f"{index}. {relative_path}{marker}")
+
+    default_index = None
+    if default_md_path and default_md_path in md_files:
+        default_index = md_files.index(default_md_path) + 1
+
+    while True:
+        prompt_suffix = f"，直接回车使用 [{default_index}]" if default_index else ""
+        selected = input(f"请选择要发布的 Markdown 编号{prompt_suffix}: ").strip()
+
+        if not selected and default_index:
+            return md_files[default_index - 1]
+
+        if selected.isdigit():
+            selected_index = int(selected)
+            if 1 <= selected_index <= len(md_files):
+                return md_files[selected_index - 1]
+
+        print("输入无效，请输入列表中的编号。")
+
+def prompt_article_title(default_title=""):
+    """Ask the user for the article title."""
+    prompt_suffix = f" [{default_title}]" if default_title else ""
+    article_title = input(f"请输入文章标题{prompt_suffix}: ").strip()
+    if article_title:
+        return article_title
+
+    if default_title:
+        return default_title
+
+    raise ValueError("文章标题不能为空")
+
+def resolve_image_path(img_path, base_dir="."):
+    """Resolve image paths by locating files under WECHAT_IMAGE_SEARCH_DIR."""
     if os.path.isabs(img_path):
         return img_path
 
-    return os.path.normpath(os.path.join(base_dir, img_path))
+    search_dir = os.path.abspath(DEFAULT_IMAGE_SEARCH_DIR)
+    normalized_path = os.path.normpath(img_path.lstrip("/\\"))
+    direct_candidate = os.path.abspath(os.path.join(search_dir, normalized_path))
+    if os.path.exists(direct_candidate):
+        return direct_candidate
+
+    image_name = os.path.basename(normalized_path)
+    for root, _, files in os.walk(search_dir):
+        if image_name in files:
+            return os.path.abspath(os.path.join(root, image_name))
+
+    return direct_candidate
 
 def get_access_token():
     """获取微信全局接口凭据 access_token"""
@@ -164,7 +252,6 @@ def push_to_draft_box(token, title, html_content, thumb_media_id, author=""):
     
     if "media_id" in res:
         print("\n🎉 成功上传到草稿箱！")
-        print(f"草稿 Media ID: {res['media_id']}")
         print("现在你可以登录微信公众号后台，在「草稿箱」中查看、预览并群发此文。")
     else:
         print(f"\n❌ 上传草稿箱失败。错误码: {res}")
@@ -189,7 +276,7 @@ def main(md_file_path, article_title, author="", cover_image_path=""):
         html_content = convert_md_to_html(updated_md)
 
         if not cover_image_path:
-            raise ValueError("请提供封面图路径 cover_image_path")
+            raise ValueError("请提供封面图路径")
 
         cover_image_path = resolve_image_path(cover_image_path, base_dir)
 
@@ -203,9 +290,9 @@ def main(md_file_path, article_title, author="", cover_image_path=""):
         print(f"💥 程序运行出错: {e}")
 
 if __name__ == "__main__":
-    MD_PATH = os.getenv("WECHAT_MD_PATH", "article.md")
-    ARTICLE_TITLE = os.getenv("WECHAT_ARTICLE_TITLE", "Untitled Article")
-    AUTHOR = os.getenv("WECHAT_AUTHOR", "")
-    COVER_IMAGE_PATH = input("请输入 COVER_IMAGE_PATH: ").strip()
+    AUTHOR = get_config_env("WECHAT_AUTHOR", "")
+    MD_PATH = prompt_markdown_path()
+    ARTICLE_TITLE = prompt_article_title()
+    COVER_IMAGE_PATH = input("请提供封面图路径: ").strip()
     
     main(MD_PATH, ARTICLE_TITLE, AUTHOR, COVER_IMAGE_PATH)
